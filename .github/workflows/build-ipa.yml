@@ -1,0 +1,83 @@
+name: Build iOS IPA (Mobile Setup)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build_ipa:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install npm packages
+        run: npm install
+
+      - name: Generate native iOS project
+        run: npx @react-native-community/cli init FootballTeamLeader --directory /tmp/rn-base --skip-install --pm npm
+
+      - name: Merge repo files into RN project
+        run: |
+          cp /tmp/rn-base/package-lock.json . 2>/dev/null || true
+          mkdir -p ios
+          if [ ! -f ios/Podfile ]; then
+            cp -R /tmp/rn-base/ios/* ios/
+          fi
+          cat << 'EOF' > ios/Podfile
+          require Pod::Executable.execute_command('node', ['-p',
+            'require.resolve(
+              "react-native/scripts/react_native_pods.rb",
+              {paths: [process.argv[1]]},
+            )', __dir__]).strip
+
+          platform :ios, '15.1'
+          prepare_react_native_project!
+
+          target 'FootballTeamLeader' do
+            config = use_native_modules!
+            use_react_native!(
+              :path => config[:reactNativePath],
+              :app_path => "#{Pod::Config.instance.installation_root}/.."
+            )
+            post_install do |installer|
+              react_native_post_install(installer, config[:reactNativePath], :mac_catalyst_enabled => false)
+            end
+          end
+          EOF
+
+      - name: Install CocoaPods
+        run: |
+          cd ios
+          pod install --repo-update
+
+      - name: Build iOS App & Package IPA
+        run: |
+          cd ios
+          xcodebuild -workspace FootballTeamLeader.xcworkspace \
+            -scheme FootballTeamLeader \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          APP_PATH=$(find ~/Library/Developer/Xcode/DerivedData -name "FootballTeamLeader.app" -type d | head -n 1)
+          mkdir -p /tmp/ipa_pkg/Payload
+          cp -R "$APP_PATH" /tmp/ipa_pkg/Payload/
+          (cd /tmp/ipa_pkg && zip -r -y /tmp/FootballTeamLeader.ipa Payload)
+
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp /tmp/FootballTeamLeader.ipa "$GITHUB_WORKSPACE/out/FootballTeamLeader.ipa"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FootballTeamLeader-iOS-IPA
+          path: out/FootballTeamLeader.ipa
